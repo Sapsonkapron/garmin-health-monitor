@@ -17,6 +17,7 @@ import zxingcpp
 from PIL import Image
 
 import storage
+import health_export
 
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 KYIV = ZoneInfo("Europe/Kyiv")
@@ -208,6 +209,26 @@ def format_analysis(analysis: dict) -> str:
 
 
 def today_log() -> str:
+    snapshot = storage.db_call("health_food")
+    if snapshot:
+        received = datetime.fromisoformat(snapshot["received_at"].replace("Z", "+00:00")).astimezone(KYIV)
+        today = datetime.now(KYIV).date()
+        if received.date() != today:
+            return f"🍽 Дані YAZIO застаріли: остання синхронізація {received:%d.%m %H:%M}. Сьогоднішнє харчування невідоме."
+        records = health_export.parse_nutrition_export({"data": {"metrics": snapshot["metrics"]}})
+        records = [record for record in records if datetime.fromisoformat(record["timestamp"]).astimezone(KYIV).date() == today]
+        if not records:
+            return f"🍽 YAZIO: немає переданих записів за сьогодні станом на {received:%H:%M}. Облік може бути неповним."
+        totals = {}
+        for record in records:
+            totals[record["metric"]] = totals.get(record["metric"], 0) + record["quantity"]
+        def amount(field: str, unit: str) -> str:
+            return f"{totals[field]:.0f} {unit}" if field in totals else "немає даних"
+        names = [record["food_name"] for record in records if record["metric"] == "kcal" and record["food_name"]]
+        foods = "\nПродукти: " + ", ".join(names[:30]) if names else ""
+        return (f"🍽 YAZIO станом на {received:%H:%M}: {amount('kcal', 'ккал')}; "
+                f"Б {amount('protein', 'г')} / Ж {amount('fat', 'г')} / В {amount('carbs', 'г')}."
+                f"{foods}\nОблік може бути неповним. Записи з бота не додаються, щоб уникнути дублювання.")
     entries = storage.get_food_log()
     if not entries:
         return "Сьогодні підтверджених записів немає. Харчовий облік неповний."

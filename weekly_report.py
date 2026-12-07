@@ -385,7 +385,7 @@ def get_nutrition_summary(start: date, end: date) -> list[str]:
     except Exception:
         return ["🍽 Харчовий щоденник тимчасово недоступний."]
     if not entries:
-        return ["🍽 Немає підтверджених записів харчування за тиждень; облік неповний."]
+        return ["🍽 Немає підтверджених записів харчування в боті за тиждень; YAZIO у цьому тижневому підсумку поки не враховується."]
     daily = {}
     for entry in entries:
         day = daily.setdefault(entry["local_date"], {"kcal": 0, "protein": 0})
@@ -397,7 +397,7 @@ def get_nutrition_summary(start: date, end: date) -> list[str]:
         f"🍽 Записи харчування: {days} днів; середнє за записаними днями: "
         f"~{sum(day['kcal'] for day in daily.values()) / days:.0f} ккал і "
         f"~{sum(day['protein'] for day in daily.values()) / days:.0f} г білка.",
-        "   Облік може бути неповним; фактичний дефіцит визначити неможливо без підтвердження всіх прийомів їжі.",
+        "   Лише записи, внесені в боті; YAZIO у цьому тижневому підсумку поки не враховується. Облік може бути неповним.",
     ]
 
 

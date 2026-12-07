@@ -60,6 +60,9 @@ Deno.serve(async (request) => {
         await rest(`notification_delivery?kind=eq.${input.kind}&local_date=eq.${day}`, "DELETE");
         data = true;
       }
+    } else if (action === "health_food") {
+      const rows = await rest("health_food_snapshot?select=received_at,metrics&owner=eq.serhii&limit=1");
+      data = rows[0] ?? null;
     } else if (action === "food_list") {
       data = await rest("food_entries?select=id,eaten_at,source,description,analysis,uncertainty&order=eaten_at.desc&limit=1000");
     } else if (action === "food_confirm") {
