@@ -18,14 +18,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Send evening health summary
-        env:
-          GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
-          GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          MONITOR_STORE_URL: ${{ secrets.MONITOR_STORE_URL }}
-          MONITOR_STORE_SECRET: ${{ secrets.MONITOR_STORE_SECRET }}
-        run: python med_reminder.py
+      - name: Evening summary is disabled
+        run: exit 0
 
 

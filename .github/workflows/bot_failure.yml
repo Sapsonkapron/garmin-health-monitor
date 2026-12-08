@@ -1,0 +1,55 @@
+name: Service Failure Notification
+
+on:
+  workflow_run:
+    workflows: [Telegram Bot Poll, Daily Garmin Check]
+    types: [completed]
+
+jobs:
+  notify:
+    if: ${{ github.event.workflow_run.conclusion != 'cancelled' && (github.event.workflow_run.conclusion != 'success' || github.event.workflow_run.name == 'Telegram Bot Poll') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Notify once and confirm recovery
+        env:
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MONITOR_STORE_URL: ${{ secrets.MONITOR_STORE_URL }}
+          MONITOR_STORE_SECRET: ${{ secrets.MONITOR_STORE_SECRET }}
+        run: |
+          python - <<'PY'
+          import os
+          import storage
+
+          daily = os.environ['WORKFLOW_NAME'] == 'Daily Garmin Check'
+          kind = 'daily_failure_active' if daily else 'bot_failure_active'
+          flag = kind
+          label = 'ранкового звіту' if daily else 'Telegram-бота'
+          if os.environ['CONCLUSION'] == 'success':
+              state = storage.db_call('state', {'key': 'assistant'})
+              if state.get(flag):
+                  from bot_listener import load_env, send_telegram
+                  load_env()
+                  if not send_telegram(f'✅ Роботу {label} відновлено.'):
+                      raise SystemExit(1)
+                  storage.release_notification(kind)
+                  storage.update_state(**{flag: False})
+                  print('Recovery notification sent.')
+              else:
+                  print('Service is healthy.')
+          elif storage.claim_notification(kind):
+              from bot_listener import load_env, send_telegram
+              storage.update_state(**{flag: True})
+              load_env()
+              if not send_telegram(f'⚠️ Збій {label}. Наступна автоматична спроба запланована; повідомлення про відновлення надійде після успішного запуску.'):
+                  storage.release_notification(kind)
+                  storage.update_state(**{flag: False})
+                  raise SystemExit(1)
+              print('Outage notification sent.')
+          else:
+              print('Outage already reported.')
+          PY

@@ -63,17 +63,10 @@ Deno.serve(async (request) => {
     } else if (action === "health_food") {
       const rows = await rest("health_food_snapshot?select=received_at,metrics&owner=eq.serhii&limit=1");
       data = rows[0] ?? null;
-    } else if (action === "food_list") {
-      data = await rest("food_entries?select=id,eaten_at,source,description,analysis,uncertainty&order=eaten_at.desc&limit=1000");
-    } else if (action === "food_confirm") {
-      data = await rest("rpc/confirm_food_entry", "POST", {
-        p_id: input.id, p_eaten_at: input.eaten_at, p_source: input.source,
-        p_description: input.description, p_analysis: input.analysis, p_uncertainty: input.uncertainty,
-      });
-    } else if (action === "food_delete_last") {
-      const rows = await rest("food_entries?select=id&order=eaten_at.desc&limit=1");
-      if (rows.length) await rest(`food_entries?id=eq.${rows[0].id}`, "DELETE");
-      data = rows.length > 0;
+    } else if (action === "health_food_day") {
+      if (typeof input.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(input.day)) throw new Error("invalid day");
+      const rows = await rest("rpc/read_health_food_day", "POST", { p_day: input.day });
+      data = rows[0] ?? null;
     } else if (action === "profile") {
       const rows = await rest("user_profile?select=sex,age_years,height_cm,target_weight_kg,activity_factor,restrictions,confirmed_at&limit=1");
       data = rows[0] ?? {};

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 
 METRICS = {
@@ -56,3 +58,60 @@ def parse_nutrition_export(payload: dict) -> list[dict]:
                 "unit": expected_unit,
             })
     return records
+
+
+def meal_by_time(timestamp: datetime) -> str:
+    hour = timestamp.astimezone(ZoneInfo("Europe/Kyiv")).hour
+    if 5 <= hour < 10:
+        return "Сніданок"
+    if 12 <= hour < 15:
+        return "Обід"
+    if 18 <= hour < 22:
+        return "Вечеря"
+    return "Перекуси"
+
+
+def day_entries(snapshot: dict | None, day: date) -> list[dict]:
+    if not snapshot:
+        return []
+    return [record for record in parse_nutrition_export({"data": {"metrics": snapshot["metrics"]}})
+            if datetime.fromisoformat(record["timestamp"]).astimezone(ZoneInfo("Europe/Kyiv")).date() == day]
+
+
+def summarize_day(snapshot: dict | None, day: date) -> str:
+    entries = day_entries(snapshot, day)
+    if not snapshot:
+        return "YAZIO: за цей день дані не отримано; харчування невідоме."
+    received = datetime.fromisoformat(snapshot["received_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Kyiv"))
+    if not entries:
+        return f"YAZIO: записів за цей день немає; харчування невідоме. Знімок: {received:%d.%m.%Y %H:%M}."
+
+    def amounts(items: list[dict]) -> str:
+        counters = {field: Counter() for field in ("kcal", "protein", "fat", "carbs")}
+        totals = {field: 0.0 for field in counters}
+        for item in items:
+            counters[item["metric"]][(item["timestamp"], item["food_name"])] += 1
+            totals[item["metric"]] += item["quantity"]
+        expected = counters["kcal"] | counters["protein"] | counters["fat"] | counters["carbs"]
+        def amount(field: str, unit: str) -> str:
+            if not counters[field]:
+                return "немає даних"
+            partial = " (частково)" if counters[field] != expected else ""
+            return f"{totals[field]:.0f} {unit}{partial}"
+        return (f"{amount('kcal', 'ккал')}; Б {amount('protein', 'г')} / "
+                f"Ж {amount('fat', 'г')} / В {amount('carbs', 'г')}")
+
+    lines = [f"YAZIO за {day:%d.%m.%Y}; прийоми визначено орієнтовно за часом:"]
+    for meal in ("Сніданок", "Обід", "Вечеря", "Перекуси"):
+        meal_entries = [item for item in entries if meal_by_time(datetime.fromisoformat(item["timestamp"])) == meal]
+        if not meal_entries:
+            continue
+        names = list(dict.fromkeys(item["food_name"] for item in meal_entries if item["food_name"]))
+        times = sorted({datetime.fromisoformat(item["timestamp"]).astimezone(ZoneInfo("Europe/Kyiv")).strftime("%H:%M") for item in meal_entries})
+        detail = "; ".join(filter(None, [", ".join(names), "час " + ", ".join(times)]))
+        lines.append(f"{meal}: {amounts(meal_entries)}." + (f" {detail}." if detail else " Назви продуктів не передані."))
+    lines.append(f"Разом з переданих записів: {amounts(entries)}.")
+    if received.date() <= day:
+        lines.append(f"Знімок {received:%d.%m %H:%M} може не включати весь день.")
+    lines.append("Це імпортовані записи, не підтвердження повного раціону. Відсутній прийом не означає, що його не було.")
+    return "\n".join(lines)

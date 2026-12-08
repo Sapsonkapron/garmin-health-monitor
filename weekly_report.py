@@ -21,6 +21,7 @@ from garminconnect import Garmin
 import assistant_content as ac
 import assistant_state as ast
 import storage
+import health_export
 
 # --- Конфігурація ---
 DATA_DIR = Path("/tmp/garmin_data")
@@ -380,24 +381,25 @@ def get_fresh_health_news() -> dict | None:
 
 
 def get_nutrition_summary(start: date, end: date) -> list[str]:
+    daily = []
+    day = start
     try:
-        entries = storage.get_food_entries(start.isoformat(), end.isoformat())
+        while day <= end:
+            snapshot = storage.db_call("health_food_day", {"day": day.isoformat()})
+            entries = health_export.day_entries(snapshot, day)
+            if entries:
+                daily.append({field: sum(item["quantity"] for item in entries if item["metric"] == field)
+                              for field in ("kcal", "protein")})
+            day += timedelta(days=1)
     except Exception:
-        return ["🍽 Харчовий щоденник тимчасово недоступний."]
-    if not entries:
-        return ["🍽 Немає підтверджених записів харчування в боті за тиждень; YAZIO у цьому тижневому підсумку поки не враховується."]
-    daily = {}
-    for entry in entries:
-        day = daily.setdefault(entry["local_date"], {"kcal": 0, "protein": 0})
-        for item in entry.get("analysis", {}).get("items", []):
-            day["kcal"] += item.get("kcal", 0)
-            day["protein"] += item.get("protein", 0)
-    days = len(daily)
+        return ["🍽 Архів YAZIO тимчасово недоступний."]
+    if not daily:
+        return ["🍽 YAZIO: записів за тиждень не передано; харчування невідоме."]
     return [
-        f"🍽 Записи харчування: {days} днів; середнє за записаними днями: "
-        f"~{sum(day['kcal'] for day in daily.values()) / days:.0f} ккал і "
-        f"~{sum(day['protein'] for day in daily.values()) / days:.0f} г білка.",
-        "   Лише записи, внесені в боті; YAZIO у цьому тижневому підсумку поки не враховується. Облік може бути неповним.",
+        f"🍽 YAZIO: {len(daily)} днів із записами; середнє за ними: "
+        f"{sum(day['kcal'] for day in daily) / len(daily):.0f} ккал і "
+        f"{sum(day['protein'] for day in daily) / len(daily):.0f} г білка.",
+        "   Не всі дні без записів означають нульове споживання; повноту імпорту перевіряй у YAZIO.",
     ]
 
 

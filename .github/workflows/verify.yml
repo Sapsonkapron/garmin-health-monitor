@@ -18,23 +18,24 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
           MONITOR_STORE_URL: ${{ secrets.MONITOR_STORE_URL }}
           MONITOR_STORE_SECRET: ${{ secrets.MONITOR_STORE_SECRET }}
         run: |
           python - <<'PY'
-          import base64
           import json
           import os
-          import urllib.error
           import urllib.request
-          from datetime import date
+          from datetime import datetime, timedelta
+          from zoneinfo import ZoneInfo
           from garminconnect import Garmin
           import nutrition
           import storage
 
+          kyiv_today = datetime.now(ZoneInfo('Europe/Kyiv')).date()
           garmin = Garmin(os.environ['GARMIN_EMAIL'], os.environ['GARMIN_PASSWORD'])
           garmin.login()
-          garmin.get_heart_rates(date.today().isoformat())
+          garmin.get_heart_rates(kyiv_today.isoformat())
           print('Garmin: OK')
 
           token = os.environ['TELEGRAM_BOT_TOKEN']
@@ -43,33 +44,23 @@ jobs:
           assert result.get('ok') and result.get('result', {}).get('is_bot')
           print('Telegram API: OK')
 
+          model = os.environ.get('GEMINI_MODEL', 'gemini-3.6-flash')
           request = urllib.request.Request(
-              'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash',
+              f'https://generativelanguage.googleapis.com/v1beta/models/{model}',
               headers={'x-goog-api-key': os.environ['GEMINI_API_KEY']},
           )
-          try:
-              with urllib.request.urlopen(request, timeout=20) as response:
-                  model = json.load(response)
-              print('Gemini model available:', 'generateContent' in model.get('supportedGenerationMethods', []), flush=True)
-              analysis = nutrition.estimate('100 г вареної курки, 150 г вареної гречки, 100 г огірка')
-              assert analysis['items'] and analysis['uncertainty']
-              print('Gemini food analysis: OK', flush=True)
-              image = base64.b64decode('/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAAqADAAQAAAABAAAAAgAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAgACAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A/Tiiiiv4PP2A/9k=')
-              image_analysis = nutrition.estimate('Тестове зображення. Страва: 100 г вареної гречки.', image)
-              assert image_analysis['items'] and image_analysis['uncertainty']
-              print('Gemini image analysis: OK', flush=True)
-          except urllib.error.HTTPError as error:
-              print('Gemini HTTP status:', error.code, flush=True)
-              raise SystemExit(1)
-          except Exception as error:
-              print('Gemini error:', type(error).__name__, flush=True)
-              raise SystemExit(1)
+          with urllib.request.urlopen(request, timeout=20) as response:
+              metadata = json.load(response)
+          assert 'generateContent' in metadata.get('supportedGenerationMethods', [])
+          print('Gemini: OK')
 
+          snapshot = storage.db_call('health_food_day', {'day': (kyiv_today - timedelta(days=1)).isoformat()})
+          assert snapshot is None or isinstance(snapshot.get('metrics'), list)
           state = storage.db_call('state', {'key': 'assistant'})
           assert isinstance(state, dict)
           storage.release_notification('integration_probe')
           assert storage.claim_notification('integration_probe') is True
           assert storage.claim_notification('integration_probe') is False
           storage.release_notification('integration_probe')
-          print('Persistent storage and deduplication: OK')
+          print('YAZIO history, persistent storage and deduplication: OK')
           PY

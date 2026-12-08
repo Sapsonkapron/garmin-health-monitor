@@ -44,21 +44,19 @@ logger = logging.getLogger(__name__)
 
 KEYBOARD = {
     "keyboard": [
-        [{"text": "Додати їжу"}, {"text": "Їжа за день"}, {"text": "Штрихкод"}],
-        [{"text": "Підтвердити страву"}, {"text": "Скасувати оцінку"}],
-        [{"text": "Видалити останній запис"}, {"text": "Профіль"}],
-        [{"text": "Змінити профіль"}, {"text": "Аналіз тренування"}],
+        [{"text": "Харчування за вчора"}, {"text": "Звіт для тренера"}],
+        [{"text": "Профіль"}, {"text": "Аналіз тренування"}],
+        [{"text": "Змінити профіль"}, {"text": "Показники"}],
         [{"text": "Ввести вагу"}, {"text": "Ввести тиск"}],
-        [{"text": "Показники"}, {"text": "AI-асистент"}, {"text": "Довідка"}],
+        [{"text": "AI-асистент"}, {"text": "Довідка"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
 }
 
 BUTTON_COMMANDS = {
-    "Їжа за день": "/food",
-    "Підтвердити страву": "/food_confirm",
-    "Скасувати оцінку": "/food_cancel",
+    "Харчування за вчора": "/food_yesterday",
+    "Звіт для тренера": "/coach_report",
     "Профіль": "/profile",
     "Аналіз тренування": "/analyze",
     "Показники": "/legend",
@@ -67,8 +65,6 @@ BUTTON_COMMANDS = {
 }
 
 INPUT_BUTTONS = {
-    "Додати їжу": ("food", "Надішли фото їжі або її опис і приблизну вагу, наприклад: 150 г курки, 100 г рису."),
-    "Штрихкод": ("barcode", "Надішли чітке фото штрихкоду або його цифри. Номер буде передано до Open Food Facts для пошуку товару."),
     "Змінити профіль": ("profile", "Надішли стать (ч/ж), вік, зріст у см і цільову вагу в кг через пробіл. Наприклад: ч 37 179 95."),
     "Ввести вагу": ("weight", "Надішли вагу в кілограмах, наприклад: 95,5 кг."),
     "Ввести тиск": ("pressure", "Надішли тиск, наприклад: 120/80 або 120/80/70."),
@@ -100,18 +96,21 @@ def send_telegram(text: str, reply_markup: dict | None = None) -> bool:
         logger.error("Telegram не налаштований")
         return False
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {"chat_id": chat_id, "text": text[:4000]}
-    payload["reply_markup"] = json.dumps(reply_markup or KEYBOARD, ensure_ascii=False)
-    data = urllib.parse.urlencode(payload).encode("utf-8")
-    try:
-        req = urllib.request.Request(url, data=data, method="POST")
-        req.add_header("Content-Type", "application/x-www-form-urlencoded")
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            resp.read()
-        return True
-    except Exception as e:
-        logger.error(f"Помилка відправки: {e}")
-        return False
+    chunks = ac.telegram_chunks(text)
+    for index, chunk in enumerate(chunks):
+        payload = {"chat_id": chat_id, "text": chunk}
+        if index == len(chunks) - 1:
+            payload["reply_markup"] = json.dumps(reply_markup or KEYBOARD, ensure_ascii=False)
+        data = urllib.parse.urlencode(payload).encode("utf-8")
+        try:
+            req = urllib.request.Request(url, data=data, method="POST")
+            req.add_header("Content-Type", "application/x-www-form-urlencoded")
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+        except Exception as e:
+            logger.error(f"Помилка відправки: {e}")
+            return False
+    return True
 
 
 def get_updates(offset: int | None, long_poll_sec: int = 0):
@@ -296,10 +295,6 @@ def handle_callback(data: str) -> str | None:
         return analyze_last_workout()
     if data == "menu":
         return ac.MENU_TEXT
-    if data == "confirm_food_delete":
-        return process_food_command("/food_delete")
-    if data == "cancel_food_delete":
-        return "Видалення скасовано."
     return None
 
 
@@ -367,8 +362,8 @@ def _get_weight_cached() -> float | None:
 def _garmin_snapshot() -> str:
     """Компактний знімок метрик за сьогодні/вчора для контексту LLM."""
     client = _get_garmin_cached()
-    today = date.today().isoformat()
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    today = datetime.now(KYIV_TZ).date().isoformat()
+    yesterday = (datetime.now(KYIV_TZ).date() - timedelta(days=1)).isoformat()
     lines = []
     try:
         for d in (today, yesterday):
@@ -420,8 +415,7 @@ def get_ai_context() -> str:
     if _ai_context_cache["text"] and time.time() - _ai_context_cache["ts"] < 1800:
         return _ai_context_cache["text"]
     parts = [
-        f"Дата: {date.today().isoformat()}",
-        f"Днів без алкоголю: {ast.streak_days()} (користувач кинув пити, підтримуй це)",
+        f"Дата й час: {datetime.now(ZoneInfo('Europe/Kyiv')).isoformat()} (Europe/Kyiv)",
         "Основна активність — силові тренування в залі та кардіо з Garmin Connect; не змінюй програму тренера.",
         "Челенджі вимкнені: не пропонуй їх і не нагадуй про них.",
         "Мета — поступове зниження ваги; зріст, вік і цільову вагу потрібно підтвердити перед розрахунками.",
@@ -433,6 +427,12 @@ def get_ai_context() -> str:
             parts.append(snap)
     except Exception as e:
         logger.warning(f"Garmin-контекст недоступний: {e}")
+    try:
+        from coach_report import food_for_ai
+        parts.append(food_for_ai())
+    except Exception as error:
+        logger.warning("YAZIO-контекст недоступний: %s", type(error).__name__)
+        parts.append("YAZIO: дані недоступні; не вигадуй харчування.")
     text = "\n".join(parts)
     _ai_context_cache.update(text=text, ts=time.time())
     return text
@@ -442,7 +442,8 @@ AI_SYSTEM_PROMPT = (
     "Ти — персональний асистент здоров'я українською мовою. Тон: підтримуючий, дружній, конкретний. "
     "Відповідай СТІСЛО (до 6 речень), без watermark'ів і пояснень про те, що ти ІІ. "
     "Не став медичних діагнозів і не призначай ліки — при серйозних питаннях радь лікаря. "
-    "Спиратись на контекст користувача нижче."
+    "Спиратись на контекст користувача нижче. Це режим тільки для читання: не створюй, не редагуй і не видаляй записи; "
+    "харчування змінюється лише в YAZIO. Відповідай про дати й час за Europe/Kyiv, не вигадуй відсутні дані."
 )
 
 
@@ -485,23 +486,14 @@ def ask_gemini(text: str) -> str:
 
 def process_food_command(text: str) -> str | None:
     command, _, description = text.strip().partition(" ")
-    command = command.lower().split("@", 1)[0]
-    if command not in ("/food", "/food_confirm", "/food_cancel", "/food_delete"):
+    if command.lower().split("@", 1)[0] != "/food_yesterday" or description.strip():
         return None
     try:
-        if command == "/food":
-            return nutrition.prepare(description) if description.strip() else nutrition.today_log()
-        if command == "/food_confirm":
-            return "🍽 Страву збережено." if storage.confirm_pending_food() else "Немає страви, що очікує підтвердження."
-        if command == "/food_cancel":
-            if not storage.get_pending_food():
-                return "Немає страви, що очікує підтвердження."
-            storage.discard_pending_food()
-            return "Оцінку скасовано; страву не записано."
-        return "Останній запис харчування видалено." if storage.delete_last_food() else "Записів харчування немає."
+        yesterday = datetime.now(KYIV_TZ).date() - timedelta(days=1)
+        return nutrition.day_log(yesterday)
     except Exception as error:
-        logger.warning("Харчовий щоденник недоступний: %s", type(error).__name__)
-        return "⚠️ Не вдалося отримати підтвердження від сервісу. Перевір /food перед повторною спробою."
+        logger.warning("YAZIO-архів недоступний: %s", type(error).__name__)
+        return "⚠️ Не вдалося отримати харчування за вчора. Спробуй пізніше."
 
 
 def process_profile_command(text: str) -> str | None:
@@ -520,6 +512,8 @@ def process_profile_command(text: str) -> str | None:
                     "Для зміни надішли новий /profile з параметрами.")
         if len(parts) not in (5, 6) or parts[1].lower() not in ("ч", "ж", "male", "female"):
             return "Формат: /profile ч 37 179 95 або /profile ж 37 165 60 1.3"
+        if ast.is_ai_mode():
+            return "🤖 AI-режим лише читає дані. Вимкни його кнопкою «AI-асистент», щоб змінити профіль."
         sex = "male" if parts[1].lower() in ("ч", "male") else "female"
         age = int(parts[2])
         height = int(parts[3])
@@ -545,7 +539,13 @@ def process_text(text: str) -> str | None:
     if food_reply is not None:
         return food_reply
     t = text.strip().lower()
-
+    if t == "/coach_report":
+        try:
+            from coach_report import coach_report
+            return coach_report(_get_garmin_cached())
+        except Exception as error:
+            logger.warning("Звіт для тренера недоступний: %s", type(error).__name__)
+            return "⚠️ Не вдалося сформувати звіт для тренера. Спробуй пізніше."
     # /-команди (нативне меню Telegram) → мапінг на текстові
     SLASH_MAP = {
         "/menu": "меню", "/help": "меню", "/start": "меню",
@@ -567,9 +567,9 @@ def process_text(text: str) -> str | None:
                     "Знову як до AI-агента: надішли 'агент'.")
         ast.set_ai_mode(True)
         return ("🤖 AI-режим УВІМКНЕНО!\n"
-                "Тепер пиши будь-що — я відповім як AI-асистент з твоїми даними "
-                "(стрік, вага, тренування, план).\n"
-                "Команди (вага/тиск/аналіз) працюють як завжди.\n"
+                "Тепер пиши запитання — я читатиму YAZIO й Garmin і відповідатиму. "
+                "Нічого не записуватиму в AI-режимі.\n"
+                "Звіти й аналіз доступні; зміна ваги, тиску й профілю заблокована до виходу.\n"
                 "Вимкнути: надішли 'агент' ще раз.")
 
     if t == "стоп" or re.fullmatch(r"/done(?:\s+\d{1,4})?", t):
@@ -580,6 +580,10 @@ def process_text(text: str) -> str | None:
         return ac.LEGEND_TEXT
     if t in ("аналіз", "аналіз тренування", "останнє тренування"):
         return analyze_last_workout()
+
+    # AI-режим: усі неформальні запити лише читають дані, без записів
+    if ast.is_ai_mode():
+        return ask_gemini(text)
 
     # Вага
     weight = parse_weight(text)
@@ -604,10 +608,6 @@ def process_text(text: str) -> str | None:
             return (f"🩸 Тиск {systolic}/{diastolic} збережено локально "
                     f"(Garmin недоступний). Врахую в звітах.")
 
-    # AI-режим: все невідоме йде до Gemini з контекстом здоров'я
-    if ast.is_ai_mode():
-        return ask_gemini(text)
-
     # Невідоме повідомлення — підказка, щоб бот ніколи не мовчав
     return ("🤔 Не зрозумів. Ось що я вмію:\n"
             "• вага: 106,7 або 106,7 кг\n"
@@ -615,29 +615,6 @@ def process_text(text: str) -> str | None:
             "• аналіз — розбір останнього тренування\n"
             "• показники — легенда метрик\n"
             "• агент — AI-режим (звертайся як до AI-асистента)")
-
-
-def process_barcode(code: str, source: str) -> str:
-    if storage.get_pending_food():
-        return "Є непідтверджена страва. Спочатку підтвердь або скасуй її."
-    ast.update_state(bot_input_mode="barcode", barcode_product=None)
-    if not nutrition.valid_barcode(code):
-        return "Не вдалося перевірити штрихкод. Надішли цифри під ним або чітке фото."
-    try:
-        product = nutrition.lookup_barcode(code)
-    except Exception as error:
-        logger.warning("Пошук штрихкоду недоступний: %s", type(error).__name__)
-        ast.update_state(bot_input_mode="food", barcode_product=None)
-        return "База продуктів тимчасово недоступна. Можна надіслати фото таблиці поживності або опис продукту."
-    if not product:
-        ast.update_state(bot_input_mode="food", barcode_product=None)
-        return "У базі немає товару або повних даних БЖВ. Надішли фото таблиці поживності або опис продукту."
-    ast.update_state(bot_input_mode="barcode_weight", barcode_product={**product, "source": source})
-    values = product["per_100g"]
-    brand = f" ({product['brand']})" if product["brand"] else ""
-    return (f"Знайдено: {product['name']}{brand}\n"
-            f"На 100 г: {values['kcal']:g} ккал; Б {values['protein']:g} г / Ж {values['fat']:g} г / В {values['carbs']:g} г.\n"
-            "Джерело: Open Food Facts; звір дані з етикеткою. Скільки грамів ти з'їв?")
 
 
 def handle_update(update: dict, allowed_chat: str) -> bool:
@@ -662,87 +639,37 @@ def handle_update(update: dict, allowed_chat: str) -> bool:
     text = message.get("text", "")
     if chat_id != allowed_chat:
         return False
-    photos = message.get("photo") or []
-    if photos:
-        stage = "storage"
-        try:
-            state = ast.read_state()
-            mode = state.get("bot_input_mode")
-            if storage.get_pending_food():
-                reply = "Є непідтверджена страва. Натисни «Підтвердити страву» або «Скасувати оцінку»."
-            else:
-                stage = "download"
-                photo = nutrition.download_photo(photos[-1]["file_id"])
-                stage = "barcode"
-                codes = nutrition.read_barcodes(photo)
-                if len(codes) > 1:
-                    reply = "На фото кілька штрихкодів. Надішли цифри потрібного товару після натискання «Штрихкод»."
-                elif codes:
-                    stage = "barcode_lookup"
-                    reply = process_barcode(codes[0], "photo")
-                elif mode == "barcode":
-                    reply = "Штрихкод не зчитано. Надішли чіткіше фото або цифри під ним."
-                else:
-                    ast.update_state(bot_input_mode=None, barcode_product=None)
-                    stage = "analysis_or_storage"
-                    reply = nutrition.prepare(message.get("caption", ""), photo)
-        except Exception as error:
-            logger.warning("Не вдалося обробити фото їжі (%s): %s", stage, type(error).__name__)
-            print(f"Food photo failure: stage={stage}, error={type(error).__name__}", flush=True)
-            if isinstance(error, TimeoutError):
-                reply = "Сервіс аналізу фото не відповів вчасно; страву не підтверджено. Можна надіслати текстовий опис."
-            else:
-                reply = "Не вдалося обробити фото; страву не підтверджено. Можна натиснути «Додати їжу» і надіслати текстовий опис."
-        send_telegram(reply)
+    if message.get("photo"):
+        send_telegram("Фото не обробляю. Скористайся кнопками або постав запитання в AI-режимі.")
         return True
     if not text:
         if message:
-            send_telegram("🤔 Надішли текст або фото страви з описом.")
+            send_telegram("🤔 Надішли текст або скористайся кнопками внизу чату.")
             return True
         return False
     logger.info("Отримано текстове повідомлення")
     text = text.strip()
     try:
+        if text in {"Додати їжу", "Штрихкод", "Підтвердити страву", "Скасувати оцінку", "Видалити останній запис", "Їжа за день"}:
+            ast.update_state(bot_input_mode=None, barcode_product=None)
+            send_telegram("Скористайся оновленими кнопками внизу чату.")
+            return True
         if text in INPUT_BUTTONS:
             mode, reply = INPUT_BUTTONS[text]
-            if mode == "barcode" and storage.get_pending_food():
-                send_telegram("Є непідтверджена страва. Спочатку підтвердь або скасуй її.")
-                return True
             ast.update_state(bot_input_mode=mode, barcode_product=None)
             send_telegram(reply)
             return True
-        if text == "Видалити останній запис":
-            ast.update_state(bot_input_mode=None, barcode_product=None)
-            send_telegram("Видалити останній підтверджений запис харчування?", {
-                "inline_keyboard": [[
-                    {"text": "Так, видалити", "callback_data": "confirm_food_delete"},
-                    {"text": "Ні", "callback_data": "cancel_food_delete"},
-                ]],
-            })
-            return True
         state = ast.read_state()
         mode = state.get("bot_input_mode")
+        if mode in ("food", "barcode", "barcode_weight"):
+            ast.update_state(bot_input_mode=None, barcode_product=None)
+            if text not in BUTTON_COMMANDS and not text.startswith("/"):
+                return False
+            mode = None
         if text in BUTTON_COMMANDS or text.startswith("/"):
             if mode:
                 ast.update_state(bot_input_mode=None, barcode_product=None)
             text = BUTTON_COMMANDS.get(text, text)
-        elif mode == "barcode":
-            send_telegram(process_barcode(text, "text"))
-            return True
-        elif mode == "barcode_weight":
-            grams = nutrition.barcode_portion(text)
-            product = state.get("barcode_product")
-            if grams is None:
-                send_telegram("Надішли вагу з'їденої порції у грамах, наприклад: 150 г.")
-                return True
-            if not isinstance(product, dict):
-                ast.update_state(bot_input_mode=None, barcode_product=None)
-                send_telegram("Дані товару недоступні. Натисни «Штрихкод» і почни знову.")
-                return True
-            reply = nutrition.prepare_barcode(product, grams, product.get("source", "text"))
-            ast.update_state(bot_input_mode=None, barcode_product=None)
-            send_telegram(reply)
-            return True
         elif mode:
             if mode == "weight" and parse_weight(text) is None:
                 send_telegram("Не вдалося прочитати вагу. Надішли, наприклад, 95,5 кг.")
@@ -751,9 +678,7 @@ def handle_update(update: dict, allowed_chat: str) -> bool:
                 send_telegram("Не вдалося прочитати тиск. Надішли, наприклад, 120/80.")
                 return True
             ast.update_state(bot_input_mode=None, barcode_product=None)
-            if mode == "food":
-                text = "/food " + text
-            elif mode == "profile":
+            if mode == "profile":
                 text = "/profile " + text
     except Exception as error:
         logger.warning("Не вдалося обробити режим введення: %s", type(error).__name__)
@@ -804,9 +729,17 @@ def run_loop(max_seconds: int):
             continue
         for update in updates.get("result", []):
             offset = update["update_id"]
-            ast.set_telegram_offset(offset)
-            if handle_update(update, str(os.environ["TELEGRAM_CHAT_ID"])):
-                processed += 1
+            try:
+                handled = handle_update(update, str(os.environ["TELEGRAM_CHAT_ID"]))
+                if handled:
+                    processed += 1
+                ast.set_telegram_offset(offset)
+            except Exception as error:
+                logger.warning("Помилка обробки повідомлення %s: %s", type(error).__name__, error)
+                if not send_telegram("⚠️ Не вдалося обробити повідомлення. Спробуй ще раз або вибери кнопку."):
+                    raise
+                time.sleep(5)
+                break
         if time.monotonic() - last_beat > 600:
             last_beat = time.monotonic()
             logger.info(f"Пульс: оброблено {processed}")

@@ -60,8 +60,8 @@ function sanitize(input: unknown) {
       }
       const quantity = isKilojoules ? sample.qty / 4.184 : sample.qty;
       if (quantity > 10000) throw new Error("invalid quantity");
-      if (typeof sample.date !== "string" || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}$/.test(sample.date) ||
-          !Number.isFinite(Date.parse(sample.date))) throw new Error("invalid date");
+      if (typeof sample.date !== "string" || !/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d[ T][+-]\d{4}$/.test(sample.date) ||
+          !Number.isFinite(Date.parse(sample.date.replace(" ", "T").replace(/T(?=[+-])/, "")))) throw new Error("invalid date");
       if (sample.foodType !== undefined && (typeof sample.foodType !== "string" || sample.foodType.length > 200)) {
         throw new Error("invalid food type");
       }

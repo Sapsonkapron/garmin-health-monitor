@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Щоденний моніторинг здоров'я через Garmin Connect.
-Запуск о 9:00 через cron. Виводить алерти або підтвердження норми в stdout.
+Запуск о 08:00 за київським часом. Виводить алерти або підтвердження норми в stdout.
 """
 
 import os
@@ -9,6 +9,7 @@ import sys
 import json
 import logging
 import argparse
+import time
 import urllib.request
 import urllib.parse
 from datetime import date, timedelta, datetime, timezone
@@ -137,26 +138,26 @@ def send_telegram(text: str) -> bool:
         return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": text[:4000],
-        "reply_markup": json.dumps(ASSISTANT_KEYBOARD),
-    }
-    data = urllib.parse.urlencode(payload).encode("utf-8")
-    try:
-        req = urllib.request.Request(url, data=data, method="POST")
-        req.add_header("Content-Type", "application/x-www-form-urlencoded")
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            resp.read()
-        logger.info("Повідомлення відправлено в Telegram")
-        return True
-    except Exception as e:
-        logger.error(f"Помилка відправки в Telegram: {e}")
-        return False
+    chunks = ac.telegram_chunks(text)
+    for index, chunk in enumerate(chunks):
+        payload = {"chat_id": chat_id, "text": chunk}
+        if index == len(chunks) - 1:
+            payload["reply_markup"] = json.dumps(ASSISTANT_KEYBOARD)
+        data = urllib.parse.urlencode(payload).encode("utf-8")
+        try:
+            req = urllib.request.Request(url, data=data, method="POST")
+            req.add_header("Content-Type", "application/x-www-form-urlencoded")
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+        except Exception as e:
+            logger.error(f"Помилка відправки в Telegram: {e}")
+            return False
+    logger.info("Повідомлення відправлено в Telegram")
+    return True
 
 
-def is_send_time(hour: int = 9, tolerance_min: int = 5) -> bool:
-    """Перевіряє, чи зараз час відправки за Києвом (за замовчуванням 9:00 ± 5 хв)."""
+def is_send_time(hour: int = 8, tolerance_min: int = 5) -> bool:
+    """Час запуску за київським календарем і літнім часом."""
     now = datetime.now(KYIV_TZ)
     scheduled = now.replace(hour=hour, minute=0, second=0, microsecond=0)
     diff = abs((now - scheduled).total_seconds())
@@ -221,16 +222,19 @@ def dedupe_alerts(alerts: list) -> tuple:
 
 
 def connect_garmin() -> Garmin:
-    """Підключення до Garmin Connect."""
-    try:
-        email, password = get_garmin_credentials()
-        client = Garmin(email, password)
-        client.login()
-        return client
-    except Exception as e:
-        logger.error(f"Помилка підключення: {e}")
-        print("Не вдалось підключитись до Garmin Connect")
-        sys.exit(1)
+    """Підключення до Garmin Connect з короткими повторними спробами."""
+    email, password = get_garmin_credentials()
+    for attempt in range(3):
+        try:
+            client = Garmin(email, password)
+            client.login()
+            return client
+        except Exception as error:
+            logger.warning("Спроба Garmin %s: %s", attempt + 1, type(error).__name__)
+            if attempt < 2:
+                time.sleep(5)
+    print("Не вдалось підключитись до Garmin Connect")
+    sys.exit(1)
 
 
 def get_rhr_history(client: Garmin, days: int = 7) -> list[int]:
@@ -438,7 +442,7 @@ def ask_gemini_tip(prompt: str) -> str | None:
 def get_nutrition_block(client: Garmin, metrics: dict) -> list[str]:
     profile = storage.get_profile()
     if not profile.get("confirmed_at"):
-        return ["🍽 Для персональних калорій і БЖВ підтвердь профіль командою /profile (формат покаже бот)."]
+        return ["🍽 Для порівняння з орієнтиром калорій і БЖВ підтвердь профіль командою /profile (формат покаже бот)."]
     weight = get_weight_data(client)
     if not weight:
         return ["🍽 Для розрахунку норми потрібна актуальна вага. Запиши її боту, наприклад: 92,5 кг."]
@@ -448,14 +452,7 @@ def get_nutrition_block(client: Garmin, metrics: dict) -> list[str]:
     )
     lines = [
         f"🍽 Орієнтир: ~{targets['calories']} ккал; Б {targets['protein']} / Ж {targets['fat']} / В {targets['carbs']} г.",
-        f"   Розрахункові BMR {targets['bmr']} і TDEE {targets['tdee']} ккал — оцінки, не медичні вимірювання. Калорії тренувань повторно не додаємо.",
-        "   Приклад харчування, якщо ці продукти тобі підходять (час і порції підлаштуй під свій режим):",
-        "   • Сніданок: овес, яйця та овочі.",
-        "   • Перекус: йогурт і фрукт.",
-        "   • Обід: м’ясо або риба, крупа та овочі.",
-        "   • Перекус: сир або йогурт.",
-        "   • Вечеря: білковий продукт та овочі.",
-        "   Калорійність і БЖВ кожного прийому залежать від конкретних продуктів та порцій; внеси їх через /food для оцінки.",
+        "   BMR і TDEE — розрахункові оцінки. Порівнюй лише з підсумком повного обліку.",
     ]
     lines.append("   У день тренування частину вуглеводів розмісти до і після заняття; план тренера не змінюємо.")
     return lines
@@ -484,9 +481,11 @@ def build_assistant_blocks(client: Garmin, metrics: dict, alerts: list) -> list[
         lines.append(f"😴 Порада дня: {ac.tip_of_the_day(ac.SLEEP_HEALTH_TIPS)}")
 
     try:
-        lines.append(nutrition.today_log())
+        yesterday = datetime.now(KYIV_TZ).date() - timedelta(days=1)
+        lines.append("🍽 Харчування за вчора:")
+        lines.extend(nutrition.day_log(yesterday).splitlines())
     except Exception:
-        lines.append("🍽 Харчовий облік тимчасово недоступний; дані не вигадуємо.")
+        lines.append("🍽 Дані YAZIO за вчора недоступні; харчування невідоме.")
 
     # Стрік
     lines.extend(get_streak_block())
@@ -494,15 +493,15 @@ def build_assistant_blocks(client: Garmin, metrics: dict, alerts: list) -> list[
     return lines
 
 
-def check_daily_health(force_telegram: bool = False):
+def check_daily_health(force_telegram: bool = False, preview: bool = False):
     """Основна функція перевірки здоров'я."""
     logger.info("Початок щоденної перевірки")
 
     # Позначку створюємо лише після успішного отримання даних,
     # щоб помилка Garmin не блокувала наступні спроби доставки.
     client = connect_garmin()
-    today = date.today().isoformat()
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    today = datetime.now(KYIV_TZ).date().isoformat()
+    yesterday = (datetime.now(KYIV_TZ).date() - timedelta(days=1)).isoformat()
 
     alerts = []
     metrics = {}
@@ -643,8 +642,6 @@ def check_daily_health(force_telegram: bool = False):
     # --- 5. Sleep ---
     try:
         sleep_data = client.get_sleep_data(today)
-        if not sleep_data:
-            sleep_data = client.get_sleep_data(yesterday)
 
         if sleep_data:
             sleep_seconds = None
@@ -751,9 +748,20 @@ def check_daily_health(force_telegram: bool = False):
     except Exception as e:
         logger.warning(f"Не вдалось побудувати блоки асистента: {e}")
 
+    try:
+        from coach_report import garmin_day, last_night
+        report_day = datetime.now(KYIV_TZ).date()
+        lines.append(last_night(client, report_day))
+        lines.append(garmin_day(client, report_day - timedelta(days=1)))
+    except Exception as error:
+        logger.warning("Дані активності за вчора недоступні: %s", type(error).__name__)
+        lines.append("⌚ Активність Garmin за вчора недоступна.")
     report = "\n".join(lines)
 
     # --- Відправка в Telegram (завжди — корисний контент щодня) ---
+    if preview:
+        print(report)
+        return
     if already_sent_today():
         logger.info("Щоденний звіт вже відправлено сьогодні — пропускаємо")
         print("Вже відправлено сьогодні")
@@ -763,6 +771,14 @@ def check_daily_health(force_telegram: bool = False):
         logger.error("Щоденний звіт не доставлено")
         sys.exit(1)
 
+    try:
+        if ast.read_state().get("daily_failure_active"):
+            if send_telegram("✅ Доставку ранкового звіту відновлено."):
+                storage.release_notification("daily_failure_active")
+                storage.update_state(daily_failure_active=False)
+    except Exception as error:
+        logger.warning("Не вдалося підтвердити відновлення: %s", type(error).__name__)
+
     logger.info(f"Перевірка завершена. Алертів: {len(alerts)}")
 
 
@@ -770,5 +786,10 @@ if __name__ == "__main__":
     load_env()
     parser = argparse.ArgumentParser()
     parser.add_argument("--telegram", action="store_true", help="Примусово відправити в Telegram")
+    parser.add_argument("--preview", action="store_true", help="Сформувати тестовий звіт без відправки")
     args = parser.parse_args()
-    check_daily_health(force_telegram=args.telegram)
+    kyiv_hour = datetime.now(KYIV_TZ).hour
+    if not args.telegram and not args.preview and not 8 <= kyiv_hour < 12:
+        print(f"Поза часом ранкового звіту: {kyiv_hour}:00 за Києвом")
+        raise SystemExit(0)
+    check_daily_health(force_telegram=args.telegram, preview=args.preview)

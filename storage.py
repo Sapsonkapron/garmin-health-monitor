@@ -1,13 +1,12 @@
-"""Persistent, server-authoritative state and food diary."""
+"""Persistent, server-authoritative state."""
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
+import time
 import urllib.error
 import urllib.request
-import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -38,11 +37,19 @@ def db_call(action: str, payload: dict | None = None):
         headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            result = json.load(response)
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"Сховище недоступне (HTTP {exc.code})") from exc
+    attempts = 3 if action in {"state", "profile", "health_food", "health_food_day"} else 1
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                result = json.load(response)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or attempt == attempts - 1:
+                raise RuntimeError(f"Сховище недоступне (HTTP {exc.code})") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt == attempts - 1:
+                raise RuntimeError("Сховище недоступне: тайм-аут або помилка мережі") from exc
+        time.sleep(2 ** attempt)
     if not result.get("ok"):
         raise RuntimeError("Сховище повернуло помилку")
     return result.get("data")
@@ -184,68 +191,6 @@ def parse_bp(text: str) -> tuple[int, int, int | None] | None:
 
 def add_metrics(**metrics) -> None:
     update_state(metrics={**_get("assistant").get("metrics", {}), **metrics})
-
-
-def get_food_entries(start_day: str, end_day: str) -> list[dict]:
-    rows = db_call("food_list") or []
-    result = []
-    for row in rows:
-        eaten_at = datetime.fromisoformat(row["eaten_at"].replace("Z", "+00:00"))
-        local_date = eaten_at.astimezone(KYIV).date().isoformat()
-        if start_day <= local_date <= end_day:
-            result.append({**row, "local_date": local_date})
-    return result
-
-
-def get_food_log(day: str | None = None) -> list[dict]:
-    target = day or _date_key()
-    return get_food_entries(target, target)
-
-
-def get_pending_food() -> dict | None:
-    state = db_call("state", {"key": "assistant"})
-    if not isinstance(state, dict):
-        raise RuntimeError("Сховище повернуло некоректний стан")
-    return state.get("pending_food")
-
-
-def save_pending_food(entry: dict) -> None:
-    update_state(pending_food=entry)
-
-
-def _validate_analysis(data: dict) -> dict:
-    if not isinstance(data, dict) or not isinstance(data.get("items"), list) or not data["items"]:
-        raise ValueError("Не розпізнано продукти")
-    for item in data["items"]:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip() or len(item["name"]) > 200:
-            raise ValueError("Некоректний опис продукту")
-        for field, maximum in (("kcal", 10000), ("protein", 2000), ("fat", 2000), ("carbs", 2000)):
-            if isinstance(item.get(field), bool) or not isinstance(item.get(field), (int, float)):
-                raise ValueError("Некоректна поживна цінність")
-            if not math.isfinite(item[field]) or not 0 <= item[field] <= maximum:
-                raise ValueError("Поживна цінність поза допустимим діапазоном")
-    return data
-
-
-def confirm_pending_food() -> dict | None:
-    pending = get_pending_food()
-    if not pending:
-        return None
-    analysis = _validate_analysis(pending["analysis"])
-    uuid.UUID(pending["id"])
-    return db_call("food_confirm", {
-        "id": pending["id"], "eaten_at": pending["eaten_at"], "source": pending["source"],
-        "description": pending["description"], "analysis": analysis,
-        "uncertainty": pending["uncertainty"],
-    })
-
-
-def discard_pending_food() -> None:
-    update_state(pending_food=None)
-
-
-def delete_last_food() -> bool:
-    return bool(db_call("food_delete_last"))
 
 
 def get_profile() -> dict:
