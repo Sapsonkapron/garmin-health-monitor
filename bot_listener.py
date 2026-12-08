@@ -452,7 +452,7 @@ def ask_gemini(text: str) -> str:
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         return "⚠️ AI-режим тимчасово не налаштований. Не надсилай ключі у чат."
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
+    model = os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
            f"{model}:generateContent?key={api_key}")
     payload = {

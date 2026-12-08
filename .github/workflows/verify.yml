@@ -44,7 +44,7 @@ jobs:
           assert result.get('ok') and result.get('result', {}).get('is_bot')
           print('Telegram API: OK')
 
-          model = os.environ.get('GEMINI_MODEL', 'gemini-3.6-flash')
+          model = os.environ.get('GEMINI_MODEL') or 'gemini-2.5-flash'
           request = urllib.request.Request(
               f'https://generativelanguage.googleapis.com/v1beta/models/{model}',
               headers={'x-goog-api-key': os.environ['GEMINI_API_KEY']},
