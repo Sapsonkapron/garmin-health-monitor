@@ -1,5 +1,8 @@
 name: Verify Integrations
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 jobs:
   verify:
@@ -11,7 +14,10 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
       - name: Check services without printing personal data
+        if: github.event_name == 'workflow_dispatch'
         env:
           GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
           GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
@@ -19,18 +25,23 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+          GEMINI_TTS_MODEL: ${{ secrets.GEMINI_TTS_MODEL }}
           MONITOR_STORE_URL: ${{ secrets.MONITOR_STORE_URL }}
           MONITOR_STORE_SECRET: ${{ secrets.MONITOR_STORE_SECRET }}
         run: |
           python - <<'PY'
           import json
           import os
+          import struct
           import urllib.request
+          import zlib
           from datetime import datetime, timedelta
           from zoneinfo import ZoneInfo
           from garminconnect import Garmin
-          import nutrition
+          import ai_agent
+          import bot_listener
           import storage
+          import weather
 
           kyiv_today = datetime.now(ZoneInfo('Europe/Kyiv')).date()
           garmin = Garmin(os.environ['GARMIN_EMAIL'], os.environ['GARMIN_PASSWORD'])
@@ -43,6 +54,11 @@ jobs:
               result = json.load(response)
           assert result.get('ok') and result.get('result', {}).get('is_bot')
           print('Telegram API: OK')
+
+          weather_text, weather_source = weather.weather_context('погода')
+          assert 'Open-Meteo' in weather_text and 'Europe/Kyiv' in weather_text
+          assert weather_source.startswith('https://')
+          print('Open-Meteo forecast: OK')
 
           model = os.environ.get('GEMINI_MODEL') or 'gemini-3.5-flash-lite'
           if model == 'gemini-2.5-flash':
@@ -59,13 +75,49 @@ jobs:
                      for part in candidate.get('content', {}).get('parts', []))
           print('Gemini text generation: OK')
 
+          search_text, sources = ai_agent.answer(
+              "Використай Google Search і знайди офіційну документацію Gemini API про grounding with Google Search. Дай одне речення українською.",
+              "Виконай запит і обов'язково використай доступний пошук.", '', [],
+          )
+          assert search_text and sources
+          print('Gemini Google Search and sources: OK')
+
+          def png_chunk(kind, data):
+              return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+          raw = b''.join(b'\x00' + b'\xff\x00\x00' * 32 for _ in range(32))
+          image = (b'\x89PNG\r\n\x1a\n'
+                   + png_chunk(b'IHDR', struct.pack('>IIBBBBB', 32, 32, 8, 2, 0, 0, 0))
+                   + png_chunk(b'IDAT', zlib.compress(raw)) + png_chunk(b'IEND', b''))
+          image_text, _ = ai_agent.answer(
+              'Який основний колір зображення? Відповідай одним словом українською.',
+              'Відповідай лише за наданим зображенням.', '', [], image, 'image/png',
+          )
+          assert image_text and ('червон' in image_text.casefold() or 'red' in image_text.casefold())
+          print('Gemini image analysis: OK')
+
+          audio = ai_agent.synthesize_speech('Це автоматична перевірка голосового помічника.')
+          assert audio.startswith(b'OggS')
+          transcript = ai_agent.transcribe_audio(audio, 'audio/ogg')
+          assert 'перевір' in transcript.casefold()
+          assert bot_listener.send_voice(audio)
+          print('Gemini TTS, transcription and Telegram voice delivery: OK')
+
+          probe = 'Тимчасова технічна перевірка'
+          voice_id = storage.create_voice_reply(probe)
+          assert storage.get_voice_reply(voice_id) == probe
+          assert storage.get_voice_reply(voice_id) is None
+          print('One-time voice reply storage: OK')
+
           snapshot = storage.db_call('health_food_day', {'day': (kyiv_today - timedelta(days=1)).isoformat()})
           assert snapshot is None or isinstance(snapshot.get('metrics'), list)
+          assert isinstance(storage.db_call('health_food_summary') or [], list)
+          assert isinstance(storage.db_call('garmin_history') or [], list)
           state = storage.db_call('state', {'key': 'assistant'})
           assert isinstance(state, dict)
           storage.release_notification('integration_probe')
           assert storage.claim_notification('integration_probe') is True
           assert storage.claim_notification('integration_probe') is False
           storage.release_notification('integration_probe')
-          print('YAZIO history, persistent storage and deduplication: OK')
+          print('YAZIO/Garmin history, persistent storage and deduplication: OK')
           PY

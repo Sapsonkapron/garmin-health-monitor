@@ -19,7 +19,7 @@ async function rest(path: string, method = "GET", body?: unknown, extraHeaders: 
   });
   const text = await response.text();
   if (!response.ok) {
-    console.error("Database request failed", response.status, text.slice(0, 500));
+    console.error("Database request failed", response.status);
     throw new Error("database request failed");
   }
   return text ? JSON.parse(text) : [];
@@ -35,7 +35,11 @@ Deno.serve(async (request) => {
     return json({ ok: false }, 401);
   }
   try {
-    const input = await request.json();
+    const length = Number(request.headers.get("content-length") ?? 0);
+    if (length > 200000) return json({ ok: false }, 413);
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > 200000) return json({ ok: false }, 413);
+    const input = JSON.parse(text);
     const action = input.action;
     let data: unknown = null;
     if (action === "state") {
@@ -67,6 +71,53 @@ Deno.serve(async (request) => {
       if (typeof input.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(input.day)) throw new Error("invalid day");
       const rows = await rest("rpc/read_health_food_day", "POST", { p_day: input.day });
       data = rows[0] ?? null;
+    } else if (action === "health_food_summary") {
+      data = await rest("rpc/read_health_food_summary", "POST", {});
+    } else if (action === "ai_message") {
+      if (!["user", "assistant"].includes(input.role) || !["text", "voice", "photo"].includes(input.kind) ||
+          typeof input.content !== "string" || !input.content.trim() || input.content.length > 20000 ||
+          (input.message_id !== null && (!Number.isSafeInteger(input.message_id) || input.message_id < 1))) throw new Error("invalid message");
+      const rows = await rest("rpc/append_ai_message", "POST", {
+        p_message_id: input.message_id, p_role: input.role, p_kind: input.kind, p_content: input.content,
+      });
+      data = { id: rows };
+    } else if (action === "ai_history_recent" || action === "ai_history_search") {
+      if (action === "ai_history_recent") {
+        const limit = Math.min(Math.max(Number(input.limit) || 24, 1), 100);
+        const rows = await rest(`ai_messages?select=id,role,kind,content,created_at&owner=eq.serhii&order=id.desc&limit=${limit}`);
+        data = rows.reverse();
+      } else {
+        if (typeof input.query !== "string" || input.query.length > 4000) throw new Error("invalid query");
+        data = await rest("rpc/search_ai_messages", "POST", {
+          p_query: input.query, p_before_id: input.before_id ?? null, p_limit: input.limit ?? 12,
+        });
+      }
+    } else if (action === "ai_history_clear") {
+      await rest("ai_messages?owner=eq.serhii", "DELETE");
+      await rest("voice_replies?owner=eq.serhii", "DELETE");
+      data = true;
+    } else if (action === "voice_create") {
+      if (typeof input.content !== "string" || !input.content.trim() || input.content.length > 20000) throw new Error("invalid voice text");
+      const rows = await rest("voice_replies", "POST", {
+        owner: "serhii", content: input.content, expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+      }, { Prefer: "return=representation" });
+      data = { id: rows[0].id };
+    } else if (action === "voice_get") {
+      if (typeof input.id !== "string" || !/^[0-9a-f-]{36}$/.test(input.id)) throw new Error("invalid voice id");
+      const rows = await rest(
+        `voice_replies?select=content&owner=eq.serhii&id=eq.${input.id}&expires_at=gt.${new Date().toISOString()}`,
+        "DELETE", undefined, { Prefer: "return=representation" },
+      );
+      data = rows[0] ?? null;
+    } else if (action === "garmin_day_set") {
+      if (typeof input.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(input.day) || !Number.isFinite(Date.parse(`${input.day}T00:00:00Z`)) ||
+          !input.data || typeof input.data !== "object" || Array.isArray(input.data) || JSON.stringify(input.data).length > 100000) throw new Error("invalid Garmin day");
+      const rows = await rest("garmin_daily?on_conflict=owner,day", "POST", {
+        owner: "serhii", day: input.day, data: input.data, synced_at: new Date().toISOString(),
+      }, { Prefer: "resolution=merge-duplicates,return=representation" });
+      data = rows[0] ?? {};
+    } else if (action === "garmin_history") {
+      data = await rest("garmin_daily?select=day,data,synced_at&owner=eq.serhii&order=day.asc&limit=10000");
     } else if (action === "profile") {
       const rows = await rest("user_profile?select=sex,age_years,height_cm,target_weight_kg,activity_factor,restrictions,confirmed_at&limit=1");
       data = rows[0] ?? {};

@@ -193,6 +193,37 @@ def add_metrics(**metrics) -> None:
     update_state(metrics={**_get("assistant").get("metrics", {}), **metrics})
 
 
+def save_ai_message(role: str, kind: str, content: str, message_id: int | None = None) -> None:
+    if role not in {"user", "assistant"} or kind not in {"text", "voice", "photo"}:
+        raise ValueError("invalid message")
+    text = content.strip()
+    if not text:
+        return
+    db_call("ai_message", {"role": role, "kind": kind, "content": text[:20000], "message_id": message_id})
+
+
+def ai_conversation(query: str) -> list[dict]:
+    recent = db_call("ai_history_recent", {"limit": 40}) or []
+    if not recent:
+        return []
+    older = db_call("ai_history_search", {"query": query[:4000], "before_id": recent[0]["id"], "limit": 20}) or []
+    return sorted({item["id"]: item for item in [*older, *recent]}.values(), key=lambda item: item["id"])
+
+
+def clear_ai_history() -> None:
+    db_call("ai_history_clear")
+
+
+def create_voice_reply(content: str) -> str:
+    result = db_call("voice_create", {"content": content[:20000]})
+    return result["id"]
+
+
+def get_voice_reply(reply_id: str) -> str | None:
+    result = db_call("voice_get", {"id": reply_id})
+    return result.get("content") if result else None
+
+
 def get_profile() -> dict:
     return db_call("profile") or {}
 
