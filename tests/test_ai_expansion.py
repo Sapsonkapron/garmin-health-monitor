@@ -53,7 +53,7 @@ class GeminiTests(unittest.TestCase):
         client.models.generate_content.return_value = response
         with patch.object(ai_agent, "gemini_client", return_value=client):
             text, sources = ai_agent.answer(
-                "Питання", "Система", "Контекст",
+                "Знайди актуальні новини", "Система", "Контекст",
                 [{"role": "user", "content": "Перше"}, {"role": "assistant", "content": "Друге"}],
                 b"image", "image/jpeg",
             )

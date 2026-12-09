@@ -16,6 +16,26 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: List available Gemini models
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+          request = urllib.request.Request(
+              'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000',
+              headers={'x-goog-api-key': os.environ['GEMINI_API_KEY']},
+          )
+          with urllib.request.urlopen(request, timeout=45) as response:
+              result = json.load(response)
+          for model in result.get('models', []):
+              name = model.get('name', '')
+              if ('flash' in name or 'tts' in name) and 'generateContent' in model.get('supportedGenerationMethods', []):
+                  print(name)
+          PY
       - name: Check services without printing personal data
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -75,13 +95,6 @@ jobs:
                      for part in candidate.get('content', {}).get('parts', []))
           print('Gemini text generation: OK')
 
-          search_text, sources = ai_agent.answer(
-              "Використай Google Search і знайди офіційну документацію Gemini API про grounding with Google Search. Дай одне речення українською.",
-              "Виконай запит і обов'язково використай доступний пошук.", '', [],
-          )
-          assert search_text and sources
-          print('Gemini Google Search and sources: OK')
-
           def png_chunk(kind, data):
               return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
 
@@ -120,4 +133,11 @@ jobs:
           assert storage.claim_notification('integration_probe') is False
           storage.release_notification('integration_probe')
           print('YAZIO/Garmin history, persistent storage and deduplication: OK')
+
+          search_text, sources = ai_agent.answer(
+              "Використай Google Search і знайди офіційну документацію Gemini API про grounding with Google Search. Дай одне речення українською.",
+              "Виконай запит і обов'язково використай доступний пошук.", '', [],
+          )
+          assert search_text and sources
+          print('Gemini Google Search and sources: OK')
           PY

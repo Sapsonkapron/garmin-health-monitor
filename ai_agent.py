@@ -88,6 +88,13 @@ def _history_contents(history: list[dict]) -> list[dict]:
     ]
 
 
+def _needs_search(text: str) -> bool:
+    return bool(re.search(
+        r"https?://|\b(?:знайди|пошукай|погугли|новини|актуальн\w*|інтернет|джерела?|search|latest|news)\b",
+        text, re.IGNORECASE,
+    ))
+
+
 def answer(text: str, system_prompt: str, context: str, history: list[dict],
            media: bytes | None = None, media_type: str | None = None) -> tuple[str, list[tuple[str, str]]]:
     from google.genai import types
@@ -102,7 +109,7 @@ def answer(text: str, system_prompt: str, context: str, history: list[dict],
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=system_prompt + "\n\nДоступні дані:\n" + context,
-            tools=[types.Tool(google_search=types.GoogleSearch()), types.Tool(url_context=types.UrlContext())],
+            tools=[types.Tool(google_search=types.GoogleSearch()), types.Tool(url_context=types.UrlContext())] if _needs_search(text) else [],
             max_output_tokens=1400,
             temperature=0.4,
         ),
