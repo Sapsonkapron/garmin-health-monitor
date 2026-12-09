@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 def gemini_client():
     from google import genai
-    return genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    return genai.Client(api_key=os.environ["GEMINI_API_KEY"], http_options={"api_version": "v1beta"})
 
 
 def _generate_content(**kwargs):
