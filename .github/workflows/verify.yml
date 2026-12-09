@@ -16,26 +16,6 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
-      - name: List available Gemini models
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import urllib.request
-          request = urllib.request.Request(
-              'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000',
-              headers={'x-goog-api-key': os.environ['GEMINI_API_KEY']},
-          )
-          with urllib.request.urlopen(request, timeout=45) as response:
-              result = json.load(response)
-          for model in result.get('models', []):
-              name = model.get('name', '')
-              if ('flash' in name or 'tts' in name) and 'generateContent' in model.get('supportedGenerationMethods', []):
-                  print(name)
-          PY
       - name: Check services without printing personal data
         if: github.event_name == 'workflow_dispatch'
         env:

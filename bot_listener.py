@@ -583,6 +583,8 @@ def ask_gemini(text: str, media: bytes | None = None, media_type: str | None = N
         code = getattr(error, "code", None)
         logger.error("Gemini/AI storage error %s: %s", code, type(error).__name__)
         if code == 429:
+            if media is None and ai_agent._needs_search(text):
+                return "⏳ Google Search недоступний: ліміт вичерпано або не активовано для API-ключа. Текст, фото, голос і погода працюють окремо."
             return "⏳ Ліміт запитів AI вичерпано. Спробуй пізніше."
         if code in (401, 403):
             return "⚠️ Немає доступу до моделі AI. Перевір налаштування ключа."
