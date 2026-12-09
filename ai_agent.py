@@ -1,6 +1,7 @@
 """Gemini text, search, media transcription and on-demand speech."""
 from __future__ import annotations
 
+import base64
 import os
 import re
 import subprocess
@@ -95,8 +96,48 @@ def _needs_search(text: str) -> bool:
     ))
 
 
+def _interaction_sources(interaction) -> list[tuple[str, str]]:
+    result = []
+    seen = set()
+    for step in getattr(interaction, "steps", None) or []:
+        for block in getattr(step, "content", None) or []:
+            for annotation in getattr(block, "annotations", None) or []:
+                url = getattr(annotation, "url", None)
+                title = getattr(annotation, "title", None) or "Джерело"
+                if not url:
+                    continue
+                parsed = urlparse(url)
+                if parsed.scheme != "https" or not parsed.netloc or url in seen:
+                    continue
+                seen.add(url)
+                result.append((title.strip()[:120], url[:1000]))
+    return result[:5]
+
+
+def _search_answer(text: str, system_prompt: str, context: str, history: list[dict]) -> tuple[str, list[tuple[str, str]]]:
+    conversation = "\n".join(
+        ("Асистент" if item["role"] == "assistant" else "Користувач") + ": " + item["content"][:4000]
+        for item in history[-40:]
+    )
+    client = gemini_client()
+    try:
+        interaction = client.interactions.create(
+            model=model_name(),
+            input=conversation + "\nКористувач: " + text,
+            system_instruction=system_prompt + "\n\nДоступні дані:\n" + context,
+            tools=[{"type": "google_search"}, {"type": "url_context"}],
+            generation_config={"max_output_tokens": 1400, "temperature": 0.4},
+            store=False,
+        )
+        return (getattr(interaction, "output_text", "") or "").strip(), _interaction_sources(interaction)
+    finally:
+        client.close()
+
+
 def answer(text: str, system_prompt: str, context: str, history: list[dict],
            media: bytes | None = None, media_type: str | None = None) -> tuple[str, list[tuple[str, str]]]:
+    if media is None and _needs_search(text):
+        return _search_answer(text, system_prompt, context, history)
     from google.genai import types
     contents = _history_contents(history)
     parts = []
@@ -109,7 +150,7 @@ def answer(text: str, system_prompt: str, context: str, history: list[dict],
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=system_prompt + "\n\nДоступні дані:\n" + context,
-            tools=[types.Tool(google_search=types.GoogleSearch()), types.Tool(url_context=types.UrlContext())] if _needs_search(text) else [],
+            tools=[],
             max_output_tokens=1400,
             temperature=0.4,
         ),
@@ -120,33 +161,37 @@ def answer(text: str, system_prompt: str, context: str, history: list[dict],
 def synthesize_speech(text: str) -> bytes:
     """Return OGG/OPUS for Telegram sendVoice; never logs text or audio."""
     import imageio_ffmpeg
-    from google.genai import types
     text = text.split("\n\nДжерела:", 1)[0][:4500]
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = text.replace("**", "").replace("__", "").replace("`", "")
-    response = _generate_content(
-        model=os.environ.get("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts",
-        contents=text,
-        config=types.GenerateContentConfig(
-            response_modalities=["AUDIO"],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Kore")
-                )
-            ),
-        ),
+    client = gemini_client()
+    try:
+        interaction = client.interactions.create(
+            model=os.environ.get("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts",
+            input=[{
+                "type": "user_input",
+                "content": [{
+                    "type": "text",
+                    "text": text,
+                    "annotations": [{"type": "speech_metadata", "style": "clear and natural Ukrainian"}],
+                }],
+            }],
+            response_format={"type": "audio"},
+            generation_config={"speech_config": [{"voice": "Kore"}]},
+            store=False,
+        )
+        audio = interaction.output_audio
+        if not audio or not audio.data:
+            raise RuntimeError("empty speech response")
+        pcm_or_wav = base64.b64decode(audio.data)
+    finally:
+        client.close()
+    process = subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", "pipe:0",
+         "-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"],
+        input=pcm_or_wav, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=60, check=True,
     )
-    for candidate in response.candidates or []:
-        for part in candidate.content.parts or []:
-            inline = getattr(part, "inline_data", None)
-            if inline and inline.data:
-                process = subprocess.run(
-                    [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", "pipe:0",
-                     "-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"],
-                    input=inline.data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    timeout=60, check=True,
-                )
-                if not process.stdout.startswith(b"OggS"):
-                    raise RuntimeError("invalid audio conversion")
-                return process.stdout
-    raise RuntimeError("empty speech response")
+    if not process.stdout.startswith(b"OggS"):
+        raise RuntimeError("invalid audio conversion")
+    return process.stdout

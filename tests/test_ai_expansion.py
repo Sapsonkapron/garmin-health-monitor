@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 import json
 import unittest
@@ -53,7 +54,7 @@ class GeminiTests(unittest.TestCase):
         client.models.generate_content.return_value = response
         with patch.object(ai_agent, "gemini_client", return_value=client):
             text, sources = ai_agent.answer(
-                "Знайди актуальні новини", "Система", "Контекст",
+                "Опиши зображення", "Система", "Контекст",
                 [{"role": "user", "content": "Перше"}, {"role": "assistant", "content": "Друге"}],
                 b"image", "image/jpeg",
             )
@@ -62,7 +63,25 @@ class GeminiTests(unittest.TestCase):
         kwargs = client.models.generate_content.call_args.kwargs
         self.assertEqual(kwargs["contents"][1]["role"], "model")
         self.assertEqual(kwargs["contents"][-1]["parts"][0].inline_data.mime_type, "image/jpeg")
-        self.assertEqual(len(kwargs["config"].tools), 2)
+        self.assertEqual(kwargs["config"].tools, [])
+
+    def test_search_uses_interactions_citations_and_no_server_storage(self):
+        annotation = SimpleNamespace(url="https://example.com/news", title="News")
+        block = SimpleNamespace(annotations=[annotation])
+        interaction = SimpleNamespace(
+            output_text="Актуальна відповідь",
+            steps=[SimpleNamespace(content=[block])],
+        )
+        client = Mock()
+        client.interactions.create.return_value = interaction
+        with patch.object(ai_agent, "gemini_client", return_value=client):
+            text, sources = ai_agent.answer("Знайди актуальні новини", "Система", "", [])
+        self.assertEqual(text, "Актуальна відповідь")
+        self.assertEqual(sources, [("News", "https://example.com/news")])
+        kwargs = client.interactions.create.call_args.kwargs
+        self.assertEqual(kwargs["tools"], [{"type": "google_search"}, {"type": "url_context"}])
+        self.assertIs(kwargs["store"], False)
+        client.close.assert_called_once_with()
 
     def test_history_context_is_bounded_and_keeps_relevant_old(self):
         history = ([{"role": "user", "content": f"old-{index}" + "x" * 5000} for index in range(20)]
@@ -80,14 +99,15 @@ class GeminiTests(unittest.TestCase):
             wav.setsampwidth(2)
             wav.setframerate(24000)
             wav.writeframes(b"\0\0" * 2400)
-        part = SimpleNamespace(inline_data=SimpleNamespace(data=buffer.getvalue()))
-        response = SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
+        interaction = SimpleNamespace(output_audio=SimpleNamespace(data=base64.b64encode(buffer.getvalue())))
         client = Mock()
-        client.models.generate_content.return_value = response
+        client.interactions.create.return_value = interaction
         with patch.object(ai_agent, "gemini_client", return_value=client):
             result = ai_agent.synthesize_speech("Тест")
         self.assertTrue(result.startswith(b"OggS"))
         self.assertGreater(len(result), 100)
+        self.assertEqual(client.interactions.create.call_args.kwargs["response_format"], {"type": "audio"})
+        client.close.assert_called_once_with()
 
 
 class ContextTests(unittest.TestCase):
