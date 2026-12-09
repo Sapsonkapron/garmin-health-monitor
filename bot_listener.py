@@ -21,6 +21,8 @@ import json
 import time
 import argparse
 import logging
+import subprocess
+import threading
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -46,7 +48,7 @@ KEYBOARD = {
     "keyboard": [
         [{"text": "Харчування за вчора"}, {"text": "Звіт для тренера"}],
         [{"text": "Профіль"}, {"text": "Аналіз тренування"}],
-        [{"text": "Змінити профіль"}, {"text": "Показники"}],
+        [{"text": "Показники"}],
         [{"text": "Ввести вагу"}, {"text": "Ввести тиск"}],
         [{"text": "AI-асистент"}, {"text": "Довідка"}],
     ],
@@ -65,7 +67,6 @@ BUTTON_COMMANDS = {
 }
 
 INPUT_BUTTONS = {
-    "Змінити профіль": ("profile", "Надішли стать (ч/ж), вік, зріст у см і цільову вагу в кг через пробіл. Наприклад: ч 37 179 95."),
     "Ввести вагу": ("weight", "Надішли вагу в кілограмах, наприклад: 95,5 кг."),
     "Ввести тиск": ("pressure", "Надішли тиск, наприклад: 120/80 або 120/80/70."),
 }
@@ -650,7 +651,7 @@ def handle_update(update: dict, allowed_chat: str) -> bool:
     logger.info("Отримано текстове повідомлення")
     text = text.strip()
     try:
-        if text in {"Додати їжу", "Штрихкод", "Підтвердити страву", "Скасувати оцінку", "Видалити останній запис", "Їжа за день"}:
+        if text in {"Додати їжу", "Штрихкод", "Підтвердити страву", "Скасувати оцінку", "Видалити останній запис", "Їжа за день", "Змінити профіль"}:
             ast.update_state(bot_input_mode=None, barcode_product=None)
             send_telegram("Скористайся оновленими кнопками внизу чату.")
             return True
@@ -713,6 +714,71 @@ def run_once():
     print(f"Оброблено: {processed}")
 
 
+def scheduled_report_jobs(now: datetime, completed: dict) -> list[tuple[str, str, list[str]]]:
+    jobs = []
+    day = now.date().isoformat()
+    if now.hour >= 8 and completed.get("render_daily_finished") != day:
+        jobs.append(("daily", day, ["daily_check.py", "--telegram"]))
+    week = now.date().isocalendar()
+    week_key = f"{week.year}-w{week.week:02d}"
+    if now.weekday() == 6 and now.hour >= 18 and completed.get("render_weekly_finished") != week_key:
+        jobs.append(("weekly", week_key, ["weekly_report.py"]))
+    return jobs
+
+
+def report_failure(kind: str):
+    if kind != "daily":
+        return
+    try:
+        if storage.claim_notification("daily_failure_active"):
+            ast.update_state(daily_failure_active=True)
+            if not send_telegram("⚠️ Не вдалося доставити ранковий звіт. Повторю спробу за годину."):
+                storage.release_notification("daily_failure_active")
+                ast.update_state(daily_failure_active=False)
+    except Exception as error:
+        logger.warning("Не вдалося повідомити про збій звіту: %s", type(error).__name__)
+
+
+def run_report_scheduler(stop: threading.Event):
+    completed = None
+    next_attempt = {"daily": 0.0, "weekly": 0.0}
+    while not stop.is_set():
+        try:
+            if completed is None:
+                completed = ast.read_state()
+            now = datetime.now(KYIV_TZ)
+            for kind, period, command in scheduled_report_jobs(now, completed):
+                if stop.is_set() or time.monotonic() < next_attempt[kind]:
+                    continue
+                next_attempt[kind] = time.monotonic() + 3600
+                try:
+                    print(f"Render scheduler: running {kind} report for {period}", flush=True)
+                    result = subprocess.run(
+                        [sys.executable, "-u", *command],
+                        cwd=Path(__file__).parent,
+                        env={**os.environ, "TZ": "Europe/Kyiv"},
+                        timeout=900,
+                        check=False,
+                    )
+                    if result.returncode != 0:
+                        print(f"Render scheduler: {kind} report failed; retrying within one hour", flush=True)
+                        logger.warning("Звіт %s завершився з кодом %s", kind, result.returncode)
+                        report_failure(kind)
+                        continue
+                    key = f"render_{kind}_finished"
+                    ast.update_state(**{key: period})
+                    completed[key] = period
+                    print(f"Render scheduler: {kind} report completed for {period}", flush=True)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    print(f"Render scheduler: {kind} report failed; retrying within one hour", flush=True)
+                    logger.warning("Звіт %s не виконано: %s", kind, type(error).__name__)
+                    report_failure(kind)
+        except Exception as error:
+            print(f"Render scheduler: unavailable ({type(error).__name__}); retrying", flush=True)
+            logger.warning("Планувальник звітів недоступний: %s", type(error).__name__)
+        stop.wait(20)
+
+
 def run_loop(max_seconds: int):
     """Безперервний long-poll режим: кнопки відповідають за секунди.
     Використовується лише коли репо публічне (Actions хвилини безлімітні)."""
@@ -766,6 +832,17 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.loop:
         load_env()
-        run_loop(args.max_seconds)
+        stop = threading.Event()
+        scheduler = None
+        if os.environ.get("RENDER_SERVICE_TYPE") == "worker":
+            print("Render scheduler: started (Europe/Kyiv)", flush=True)
+            scheduler = threading.Thread(target=run_report_scheduler, args=(stop,))
+            scheduler.start()
+        try:
+            run_loop(args.max_seconds)
+        finally:
+            stop.set()
+            if scheduler:
+                scheduler.join()
     else:
         main()
