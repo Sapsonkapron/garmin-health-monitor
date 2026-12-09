@@ -35,6 +35,14 @@ class StorageTests(unittest.TestCase):
 
 
 class GeminiTests(unittest.TestCase):
+    def test_gemini_client_stays_open_until_response_then_closes(self):
+        client = Mock()
+        client.models.generate_content.return_value = SimpleNamespace(text="OK")
+        with patch.object(ai_agent, "gemini_client", return_value=client):
+            response = ai_agent._generate_content(model="test", contents=[])
+        self.assertEqual(response.text, "OK")
+        client.close.assert_called_once_with()
+
     def test_history_tools_media_and_real_sources(self):
         source = SimpleNamespace(web=SimpleNamespace(uri="https://example.com/news", title="News"))
         response = SimpleNamespace(candidates=[SimpleNamespace(
