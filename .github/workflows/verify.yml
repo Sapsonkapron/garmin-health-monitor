@@ -44,15 +44,20 @@ jobs:
           assert result.get('ok') and result.get('result', {}).get('is_bot')
           print('Telegram API: OK')
 
-          model = os.environ.get('GEMINI_MODEL') or 'gemini-2.5-flash'
+          model = os.environ.get('GEMINI_MODEL') or 'gemini-3.5-flash-lite'
+          if model == 'gemini-2.5-flash':
+              model = 'gemini-3.5-flash-lite'
+          payload = json.dumps({'contents': [{'parts': [{'text': 'Reply OK.'}]}]}).encode()
           request = urllib.request.Request(
-              f'https://generativelanguage.googleapis.com/v1beta/models/{model}',
-              headers={'x-goog-api-key': os.environ['GEMINI_API_KEY']},
+              f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+              data=payload,
+              headers={'x-goog-api-key': os.environ['GEMINI_API_KEY'], 'Content-Type': 'application/json'},
           )
-          with urllib.request.urlopen(request, timeout=20) as response:
-              metadata = json.load(response)
-          assert 'generateContent' in metadata.get('supportedGenerationMethods', [])
-          print('Gemini: OK')
+          with urllib.request.urlopen(request, timeout=45) as response:
+              result = json.load(response)
+          assert any(part.get('text') for candidate in result.get('candidates', [])
+                     for part in candidate.get('content', {}).get('parts', []))
+          print('Gemini text generation: OK')
 
           snapshot = storage.db_call('health_food_day', {'day': (kyiv_today - timedelta(days=1)).isoformat()})
           assert snapshot is None or isinstance(snapshot.get('metrics'), list)

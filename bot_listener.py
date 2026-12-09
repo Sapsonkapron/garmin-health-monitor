@@ -367,6 +367,11 @@ def _garmin_snapshot() -> str:
     yesterday = (datetime.now(KYIV_TZ).date() - timedelta(days=1)).isoformat()
     lines = []
     try:
+        from coach_report import last_night
+        lines.append(last_night(client, datetime.now(KYIV_TZ).date()))
+    except Exception:
+        lines.append("Сон за минулу ніч: дані недоступні.")
+    try:
         for d in (today, yesterday):
             hr = client.get_heart_rates(d) or {}
             rhr = hr.get("restingHeartRate")
@@ -453,18 +458,19 @@ def ask_gemini(text: str) -> str:
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         return "⚠️ AI-режим тимчасово не налаштований. Не надсилай ключі у чат."
-    model = os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
-    url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{model}:generateContent?key={api_key}")
+    model = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+    if model == "gemini-2.5-flash":
+        model = "gemini-3.5-flash-lite"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
         "system_instruction": {"parts": [{"text": AI_SYSTEM_PROMPT + "\n\nКонтекст:\n" + get_ai_context()}]},
         "contents": [{"parts": [{"text": text}]}],
-        "generationConfig": {"maxOutputTokens": 600, "temperature": 0.7,
-                             "thinkingConfig": {"thinkingBudget": 0}},
+        "generationConfig": {"maxOutputTokens": 1024},
     }
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), method="POST")
     req.add_header("Content-Type", "application/json")
+    req.add_header("x-goog-api-key", api_key)
     try:
         with urllib.request.urlopen(req, timeout=45) as resp:
             result = json.loads(resp.read().decode("utf-8"))
