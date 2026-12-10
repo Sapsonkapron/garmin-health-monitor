@@ -10,6 +10,6 @@ import storage
 KYIV = ZoneInfo("Europe/Kyiv")
 
 
-def day_log(day: date) -> str:
+def day_log(day: date, *, coach_format: bool = False) -> str:
     snapshot = storage.db_call("health_food_day", {"day": day.isoformat()})
-    return health_export.summarize_day(snapshot, day)
+    return health_export.summarize_day(snapshot, day, coach_format=coach_format)

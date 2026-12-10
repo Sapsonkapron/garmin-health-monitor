@@ -78,7 +78,7 @@ def day_entries(snapshot: dict | None, day: date) -> list[dict]:
             if datetime.fromisoformat(record["timestamp"]).astimezone(ZoneInfo("Europe/Kyiv")).date() == day]
 
 
-def summarize_day(snapshot: dict | None, day: date) -> str:
+def summarize_day(snapshot: dict | None, day: date, *, coach_format: bool = False) -> str:
     entries = day_entries(snapshot, day)
     if not snapshot:
         return "YAZIO: за цей день дані не отримано; харчування невідоме."
@@ -101,15 +101,25 @@ def summarize_day(snapshot: dict | None, day: date) -> str:
         return (f"{amount('kcal', 'ккал')}; Б {amount('protein', 'г')} / "
                 f"Ж {amount('fat', 'г')} / В {amount('carbs', 'г')}")
 
-    lines = [f"YAZIO за {day:%d.%m.%Y}; прийоми визначено орієнтовно за часом:"]
+    heading = "🍽 YAZIO" if coach_format else "YAZIO"
+    lines = [f"{heading} за {day:%d.%m.%Y}; прийоми визначено орієнтовно за часом:"]
     for meal in ("Сніданок", "Обід", "Вечеря", "Перекуси"):
         meal_entries = [item for item in entries if meal_by_time(datetime.fromisoformat(item["timestamp"])) == meal]
         if not meal_entries:
             continue
         names = list(dict.fromkeys(item["food_name"] for item in meal_entries if item["food_name"]))
         times = sorted({datetime.fromisoformat(item["timestamp"]).astimezone(ZoneInfo("Europe/Kyiv")).strftime("%H:%M") for item in meal_entries})
-        detail = "; ".join(filter(None, [", ".join(names), "час " + ", ".join(times)]))
-        lines.append(f"{meal}: {amounts(meal_entries)}." + (f" {detail}." if detail else " Назви продуктів не передані."))
+        if coach_format:
+            lines.append(f"\n{meal}\n{amounts(meal_entries)}")
+            lines.extend(f"• {name}" for name in names)
+            if not names:
+                lines.append("Назви продуктів не передані.")
+            lines.append("Час: " + ", ".join(times) + ".")
+        else:
+            detail = "; ".join(filter(None, [", ".join(names), "час " + ", ".join(times)]))
+            lines.append(f"{meal}: {amounts(meal_entries)}." + (f" {detail}." if detail else " Назви продуктів не передані."))
+    if coach_format:
+        lines.append("")
     lines.append(f"Разом з переданих записів: {amounts(entries)}.")
     if received.date() <= day:
         lines.append(f"Знімок {received:%d.%m %H:%M} може не включати весь день.")

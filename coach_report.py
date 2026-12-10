@@ -102,11 +102,14 @@ def last_night(client, today: date) -> str:
 
 def coach_report(client, day: date | None = None) -> str:
     day = day or datetime.now(KYIV).date() - timedelta(days=1)
+    garmin = garmin_day(client, day)
+    garmin = garmin.replace("\n• ", "\nТренування:\n• ", 1)
+    garmin = garmin.replace("\nВитрати:", "\n\nВитрати:")
     return "\n\n".join([
         f"Звіт для тренера — {day:%d.%m.%Y}",
-        garmin_day(client, day),
+        garmin,
         last_night(client, day + timedelta(days=1)),
-        nutrition.day_log(day),
+        nutrition.day_log(day, coach_format=True),
         "Дані зібрано автоматично; повноту раціону підтверджує лише користувач.",
     ])
 
